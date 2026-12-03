@@ -1,0 +1,5 @@
+# Versions verified with Python 3.11.9, Windows x64.
+obsws-python==1.8.1
+pillow==12.3.0
+pygame==2.6.1
+websocket-client==1.9.2
