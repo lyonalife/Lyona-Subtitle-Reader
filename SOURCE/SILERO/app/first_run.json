@@ -1,0 +1,34 @@
+{
+  "capture_mode": "Экран",
+  "native_capture": {
+    "Экран": {
+      "source": "auto-primary",
+      "regions": {}
+    },
+    "Карта видеозахвата": {
+      "regions": {}
+    }
+  },
+  "speech_engine": "Silero TTS (CPU / Light)",
+  "silero_threads": 2,
+  "silero_voice": "eugene",
+  "silero_speed": 120,
+  "device": "По умолчанию",
+  "pronunciation_enabled": true,
+  "auto_character_voice": true,
+  "ocr_engine": "Windows OCR",
+  "scan_profile": "Максимально быстрый",
+  "interval": 0.15,
+  "stability_frames": 2,
+  "character_dictionary": {
+    "male": [
+      "Джейсон",
+      "Кэл",
+      "Коп"
+    ],
+    "female": [
+      "Лусия",
+      "Стефани"
+    ]
+  }
+}
