@@ -16,6 +16,8 @@ _ZERO_TRIPLE = r'0(?:(?:[ \t\u00a0]+0){2}|(?:[ \t\u00a0]*[-‐‑–][ \t\u00a0]
 ZERO_INTERJECTION = re.compile(rf'(?<!\w){_ZERO_TRIPLE}(?!\w)')
 ZERO_INTERJECTION_LINE = re.compile(rf'(?:[-–—][ \t]+)?{_ZERO_TRIPLE}[,.!?…]*')
 
+SINGLE_INTERJECTION = re.compile(r'(?:[-–—][ \t]*)?[АОЭУ][ \t]*[!?]+', re.IGNORECASE)
+
 
 def tidy(raw: str, *, mask=None) -> str:
     """Remove OCR garbage. An optional mask preserves positions and line breaks."""
@@ -79,7 +81,8 @@ class SubtitleTracker:
             return current[matches[len(old)].start():].strip()
         return ""
 
-    def observe(self, raw: str, now: float) -> str | None:
+    def observe(self, raw: str, now: float, *, allow_single_interjections: bool = False,
+                accept_caption=None) -> str | None:
         text = tidy(raw)
         if not text:
             self.blank_count += 1
@@ -117,6 +120,8 @@ class SubtitleTracker:
 
         complete = (text.rstrip().endswith(('.', '!', '?', '…'))
                     and len(WORDS.findall(text)) >= 2)
+        if allow_single_interjections and SINGLE_INTERJECTION.fullmatch(text):
+            complete = True
         quiet_time = 0.0 if complete else self.settle_seconds
         if (self.count < self.frames or
                 now - self.candidate_changed_at < quiet_time):
@@ -142,11 +147,15 @@ class SubtitleTracker:
         elif not self.last_accepted:
             spoken = stable.replace('\n', ' ').strip()
 
-        if len(key(spoken)) < 2:
+        if len(key(spoken)) < 2 and not (
+            allow_single_interjections and SINGLE_INTERJECTION.fullmatch(spoken)
+        ):
             return None
         while self.history and now - self.history[0][1] > self.repeat_seconds:
             self.history.popleft()
         if any(similar(spoken, past) >= 0.90 for past, _ in self.history):
+            return None
+        if accept_caption is not None and not accept_caption():
             return None
         self.last_detection_at = self.pending_started_at or now
         self.last_accepted = stable

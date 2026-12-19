@@ -47,7 +47,7 @@ def voice_profile(model: str, folder: str = '') -> dict:
             'talker_path': talker,
             'codec_path': codec,
             'local_files_only': True,
-            'voice_cache_dir': data_dir.with_name('LyonaSubtitleReaderPublic') / 'voices' / 'cache',
+            'voice_cache_dir': data_dir.with_name('LyonaSubtitleReaderBAT1226') / 'voices' / 'cache',
             'seed': 42,
             'temperature': 0.72,
             'top_k': 35,

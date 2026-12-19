@@ -1,9 +1,9 @@
 """Encrypt the Inworld API key for the current Windows user with DPAPI."""
 import ctypes as C
 from ctypes import wintypes as W
-import os
 from pathlib import Path
 import tempfile
+from app_paths import DATA_DIR
 
 
 class Blob(C.Structure):
@@ -11,7 +11,7 @@ class Blob(C.Structure):
 
 
 def key_path():
-    return Path(os.environ['LOCALAPPDATA']) / 'LyonaSubtitleReaderPublic' / 'inworld_key.dpapi'
+    return DATA_DIR / 'inworld_key.dpapi'
 
 
 def _dpapi(data, protect):

@@ -1,42 +1,50 @@
-"""Join Russian compounds in speech text while retaining sentence dashes."""
+"""Normalize OCR hyphens only in recognizable Russian compounds."""
 import re
 
 
-# An en dash often separates clauses, so it is deliberately excluded here.
-HYPHEN = r'[-‐‑‒]'
-PREFIXES = 'что|кто|где|когда|куда|откуда|зачем|почему|как|какой|чей|сколько|кое'
-SUFFIXES = 'то|нибудь|либо'
-SUFFIXED = re.compile(
-    rf'(?<!\w)({PREFIXES})\s*{HYPHEN}\s*({SUFFIXES})(?!\w)', re.IGNORECASE
+HYPHEN = r'[-‐‑‒]'  # Existing spelling rules for other speech engines.
+OCR_HYPHEN = r'[-\u00ad\u2010-\u2015\u2043\u2212\u2e3a\u2e3b\ufe31\ufe32\ufe58\ufe63\uff0d]'
+OCR_HYPHEN_JOIN = rf'[ \t\u00a0]*{OCR_HYPHEN}[ \t\u00a0]*'
+
+PRONOUN = (
+    r'что|чего|чему|чем|чём|кто|кого|кому|кем|ком|где|когда|куда|откуда|'
+    r'зачем|почему|как|како(?:й|го|му|м|ю|е)|каки(?:е|х|м|ми)|'
+    r'какая|какую|чей|чь(?:я|ё|е|ю|и|их|им|ими)|сколько|скольких|скольким|сколькими'
 )
-SPECIFIC = re.compile(
-    rf'(?<!\w)(по)\s*{HYPHEN}\s*'
-    r'(моему|твоему|нашему|вашему|своему|прежнему)(?!\w)', re.IGNORECASE
+ADVERB = r'[а-яё]{2,}(?:ому|ему|ски|цки|ьи)'
+COMPOUND_PARTS = re.compile(
+    rf'(?<!\w)(?:'
+    rf'(?:{PRONOUN}){OCR_HYPHEN_JOIN}(?:то|нибудь|либо)'
+    rf'|кое{OCR_HYPHEN_JOIN}(?:{PRONOUN})'
+    rf'|по{OCR_HYPHEN_JOIN}(?:{ADVERB})'
+    rf'|из{OCR_HYPHEN_JOIN}(?:за|под)'
+    rf'|(?:всё|все|опять|так|прямо|довольно){OCR_HYPHEN_JOIN}таки'
+    rf'|(?P<repeat>чуть|еле|едва|тихо|давно|крепко|сильно){OCR_HYPHEN_JOIN}(?P=repeat)'
+    rf'|в(?:о)?{OCR_HYPHEN_JOIN}(?:первых|вторых|третьих|четв[её]ртых|пятых|шестых|седьмых|восьмых|девятых|десятых)'
+    rf'|давным{OCR_HYPHEN_JOIN}давно'
+    rf'|мало{OCR_HYPHEN_JOIN}помалу'
+    rf'|точь{OCR_HYPHEN_JOIN}в{OCR_HYPHEN_JOIN}точь'
+    rf')(?!\w)',
+    re.IGNORECASE,
 )
-TAKI = re.compile(rf'(?<!\w)(всё|все)\s*{HYPHEN}\s*(таки)(?!\w)', re.IGNORECASE)
-KOE = re.compile(
-    rf'(?<!\w)(кое)\s*{HYPHEN}\s*(что|кто|где|как|куда|откуда|когда|какой|чей|сколько)(?!\w)', re.IGNORECASE
+COMPOUND_SEPARATOR = re.compile(OCR_HYPHEN_JOIN)
+
+# These forms were checked separately with the seven local Qwen references.
+QWEN_JOINED_FORMS = ('из-за', 'из-под', 'кто-то')
+QWEN_JOINED_PATTERN = re.compile(
+    r'(?<![\w-])(?:' + '|'.join(QWEN_JOINED_FORMS) + r')(?![\w-])', re.IGNORECASE
 )
-PREPOSITIONS = re.compile(
-    rf'(?<!\w)(из)\s*{HYPHEN}\s*(за|под)(?!\w)', re.IGNORECASE
-)
 
 
-COMPOUND = re.compile(rf'(?<![\w\-‐‑‒])[А-Яа-яЁё]{{2,}}(?:{HYPHEN}[А-Яа-яЁё]{{2,}})+(?![\w\-‐‑‒])')
-COMPOUND_SEPARATOR = re.compile(HYPHEN)
+def normalize_qwen_compounds(text: str) -> str:
+    def normalize(match: re.Match[str]) -> str:
+        word = match[0]
+        parts = COMPOUND_SEPARATOR.split(word)
+        if any(part[:1].isupper() for part in parts[1:]) and not word.isupper():
+            return word
+        return '-'.join(parts)
 
+    return COMPOUND_PARTS.sub(normalize, text)
 
-def _join_compound(match: re.Match[str]) -> str:
-    parts = COMPOUND_SEPARATOR.split(match[0])
-    # Preserve abbreviations and repeated word starts such as «за-за-зачем».
-    if any(part.isupper() for part in parts) or any(
-        right.casefold().startswith(left.casefold()) for left, right in zip(parts, parts[1:])
-    ):
-        return match[0]
-    return ''.join(parts)
-
-
-def fix_compound_hyphens(text: str) -> str:
-    for pattern in (SUFFIXED, SPECIFIC, TAKI, KOE, PREPOSITIONS):
-        text = pattern.sub(lambda match: match.group(1) + match.group(2), text)
-    return COMPOUND.sub(_join_compound, text)
+def join_qwen_compounds(text: str) -> str:
+    return QWEN_JOINED_PATTERN.sub(lambda match: match[0].replace('-', ''), text)

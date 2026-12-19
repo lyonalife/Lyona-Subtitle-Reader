@@ -1,13 +1,13 @@
 """User-scoped Windows DPAPI storage for the local OBS WebSocket password."""
-import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from app_paths import DATA_DIR
 from inworld_credentials import _dpapi
 
 
 def _password_path():
-    return Path(os.environ['LOCALAPPDATA']) / 'LyonaSubtitleReaderPublic' / 'obs_password.dpapi'
+    return DATA_DIR / 'obs_password.dpapi'
 
 
 def load_password():

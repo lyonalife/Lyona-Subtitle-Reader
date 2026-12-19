@@ -2,6 +2,7 @@
 """Place Lyona dialogs using the current main-window monitor in native pixels."""
 import ctypes as C
 from ctypes import wintypes as W
+import sys
 import tkinter as tk
 
 from windows_capture import _api, _monitor_details
@@ -15,6 +16,7 @@ _ancestor = _api(_user, 'GetAncestor', W.HWND, W.HWND, W.UINT)
 _monitor = _api(_user, 'MonitorFromWindow', W.HMONITOR, W.HWND, W.DWORD)
 _window_rect = _api(_user, 'GetWindowRect', W.BOOL, W.HWND, C.POINTER(W.RECT))
 _client_rect = _api(_user, 'GetClientRect', W.BOOL, W.HWND, C.POINTER(W.RECT))
+_set_display_affinity = _api(_user, 'SetWindowDisplayAffinity', W.BOOL, W.HWND, W.DWORD)
 _position = _api(_user, 'SetWindowPos', W.BOOL, W.HWND, W.HWND,
                 C.c_int, C.c_int, C.c_int, C.c_int, W.UINT)
 try:
@@ -30,11 +32,21 @@ _remove_hook = _api(_user, 'UnhookWindowsHookEx', W.BOOL, W.HHOOK)
 _thread_id = _api(_kernel, 'GetCurrentThreadId', W.DWORD)
 
 _MOVE_ONLY = 0x0015  # SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE
+_WDA_NONE = 0
+_WDA_EXCLUDEFROMCAPTURE = 0x11
 
 
 def _handle(window):
     child = window.winfo_id()
     return _ancestor(child, 2) or child  # GA_ROOT includes the outer Tk frame.
+
+
+def set_screen_capture_exclusion(window, exclude):
+    # Before Windows 10 2004, 0x11 falls back to obscuring the window.
+    if exclude and sys.getwindowsversion().build < 19041:
+        return False
+    affinity = _WDA_EXCLUDEFROMCAPTURE if exclude else _WDA_NONE
+    return bool(_set_display_affinity(_handle(window), affinity))
 
 
 def _work(owner):

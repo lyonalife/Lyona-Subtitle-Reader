@@ -7,7 +7,7 @@ from inworld_credentials import _dpapi
 
 
 def _password_path():
-    return Path(os.environ['LOCALAPPDATA']) / 'LyonaSubtitleReaderPublic' / 'obs_password.dpapi'
+    return Path(os.environ['LOCALAPPDATA']) / 'LyonaSubtitleReaderBAT1226' / 'obs_password.dpapi'
 
 
 def load_password():

@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 from queue import Queue
+from app_paths import DATA_DIR, VOICE_FLAGS, VOICE_PYTHON
 from qwen_candidates import DEFAULT_PROFILE
 from qwen_profiles import voice_profile
 from qwen_audio import MAX_GAIN
@@ -16,8 +17,8 @@ from qwen_audio import MAX_GAIN
 PREFIX = 'LYONA_EVENT::'
 BASE = Path(__file__).resolve().parent
 WORKER = BASE / 'qwen_obs_worker.py'
-PYTHON = BASE.parent / 'runtime' / 'python.exe'
-LOGFILE = BASE / 'qwen_obs_log.txt'
+PYTHON = VOICE_PYTHON
+LOGFILE = DATA_DIR / 'qwen_obs_log.txt'
 MAX_PENDING_AGE = 6.0
 
 
@@ -42,7 +43,7 @@ class QwenBridge:
     def prepare(self, device: str, model: str = DEFAULT_PROFILE):
         """Launch process with model preloading. Called from UI or scan thread."""
         if not PYTHON.is_file():
-            raise ValueError('Не найдена среда Qwen. Распакуй ZIP целиком.')
+            raise ValueError('Не найдена среда Qwen. Распакуй все файлы ZIP в одну папку.')
         with self.lock:
             voice_profile(model, self.models_folder)
             if not self._alive:
@@ -60,7 +61,7 @@ class QwenBridge:
             flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
             try:
                 self.proc = subprocess.Popen(
-                    [str(PYTHON), '-B', '-X', 'utf8', '-u', str(WORKER), device, model, self.models_folder],
+                    [str(PYTHON), *VOICE_FLAGS, str(WORKER), device, model, self.models_folder],
                     cwd=str(BASE), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT, encoding='utf-8', errors='replace',
                     bufsize=1, creationflags=flags,

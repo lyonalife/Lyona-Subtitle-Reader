@@ -151,10 +151,10 @@ def main():
                 request_started = time.perf_counter()
                 original = str(cmd['text']).strip()
                 try:
-                    text = prepare_text(original, use_dictionary=cmd.get('pronunciation', True))
+                    text = prepare_text(original, use_dictionary=cmd.get('pronunciation', True), qwen=True)
                 except (ValueError, OSError) as exc:
                     emit('status', message='Словарь не применён: ' + str(exc)[:130])
-                    text = prepare_text(original, use_dictionary=False)
+                    text = prepare_text(original, use_dictionary=False, qwen=True)
                 text_prep = time.perf_counter() - request_started
                 tempo = max(1.0, min(1.35, float(cmd.get('tempo', 1.0))))
                 gain = max(1.0, min(MAX_GAIN, float(cmd.get('gain', 1.0))))

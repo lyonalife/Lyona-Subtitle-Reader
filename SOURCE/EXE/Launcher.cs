@@ -1,61 +1,47 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
+using System.Reflection;
 using System.Windows.Forms;
+
+[assembly: AssemblyTitle("Lyona Subtitle Reader")]
+[assembly: AssemblyProduct("Lyona Subtitle Reader")]
+[assembly: AssemblyVersion("3.8.1.0")]
+[assembly: AssemblyFileVersion("3.8.1.0")]
 
 internal static class Launcher
 {
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetInformationJobObject(IntPtr job, int informationClass, byte[] information, uint length);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    [DllImport("kernel32.dll")]
-    private static extern bool CloseHandle(IntPtr handle);
-
     [STAThread]
     private static int Main()
     {
-        string folder = AppDomain.CurrentDomain.BaseDirectory;
-        string python = Path.Combine(folder, "runtime", "pythonw.exe");
-        string script = Path.Combine(folder, "app", "portable_start.py");
-        IntPtr job = IntPtr.Zero;
+        string support = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "_internal");
+        string app = Path.Combine(support, "app");
+        string runtime = Path.Combine(support, "gui");
+        string entry = Path.Combine(app, "startup.py");
+
         try
         {
-            if (!File.Exists(python) || !File.Exists(script))
-                throw new FileNotFoundException("Распакуйте ZIP целиком и запустите EXE из распакованной папки.");
+            if (!File.Exists(entry))
+                throw new FileNotFoundException("Распакуйте все файлы ZIP в одну папку.");
 
-            var start = new ProcessStartInfo(python, "-B -X utf8 \"" + script + "\"");
-            start.WorkingDirectory = folder;
-            start.UseShellExecute = false;
-            start.CreateNoWindow = true;
-            start.EnvironmentVariables["NLTK_DATA"] = Path.Combine(folder, "runtime", "nltk_data");
-            job = CreateJobObject(IntPtr.Zero, null);
-            // JOBOBJECT_EXTENDED_LIMIT_INFORMATION for an x64 process.
-            byte[] limits = new byte[144];
-            BitConverter.GetBytes(0x2000U).CopyTo(limits, 16); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            bool jobReady = job != IntPtr.Zero && SetInformationJobObject(job, 9, limits, (uint)limits.Length);
-            using (Process child = Process.Start(start))
+            var start = new ProcessStartInfo
             {
-                if (jobReady)
-                    AssignProcessToJobObject(job, child.Handle);
-                child.WaitForExit();
-                if (child.ExitCode != 0)
-                    throw new InvalidOperationException("Ошибка запуска 0x" + child.ExitCode.ToString("X8") + ". См. README.md.");
-            }
+                FileName = Path.Combine(runtime, "python.exe"),
+                Arguments = "-B -X utf8 \"" + entry + "\"",
+                WorkingDirectory = app,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            start.EnvironmentVariables["TCL_LIBRARY"] = Path.Combine(runtime, "tcl", "tcl8.6");
+            start.EnvironmentVariables["TK_LIBRARY"] = Path.Combine(runtime, "tcl", "tk8.6");
+            using (Process.Start(start)) { }
             return 0;
         }
         catch (Exception error)
         {
-            MessageBox.Show(error.Message, "Lyona Subtitle Reader", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(error.Message, "Lyona Subtitle Reader",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
-        }
-        finally
-        {
-            if (job != IntPtr.Zero)
-                CloseHandle(job);
         }
     }
 }

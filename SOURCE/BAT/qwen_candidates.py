@@ -24,7 +24,12 @@ REFERENCE_LABELS['1.7-confident-icl'] = 'Qwen 1.7B — Уверенный (ICL)'
 REFERENCE_VARIANTS['1.7-slightly-low-icl'] = ('slightly-low', ROLE_TRANSCRIPT)
 REFERENCE_LABELS['1.7-slightly-low-icl'] = 'Qwen 1.7B — Слегка низкий (ICL)'
 
-QWEN_ROLE_PROFILES = ('1.7-warm-baritone-icl', '1.7-soft-unhurried-icl', '1.7-confident-icl', '1.7-slightly-low-icl')
+REFERENCE_VARIANTS['1.7-designed-medium-low-expressive-icl'] = ('01-calm', 'Эй, погоди. Ты это тоже слышал? Я думал, тут никого нет. Ладно, держись рядом. Видишь свет у ворот? Вот туда нам и нужно. Только тихо, хорошо?')
+REFERENCE_LABELS['1.7-designed-medium-low-expressive-icl'] = 'Умеренно низкий — выразительный'
+
+QWEN_ROLE_PROFILES = ('1.7-warm-baritone-icl', '1.7-soft-unhurried-icl', '1.7-confident-icl', '1.7-slightly-low-icl',
+                      '1.7-designed-warm-icl', '1.7-designed-medium-low-icl',
+                      '1.7-designed-medium-low-expressive-icl')
 QWEN_ROLE_DEFAULTS = {'male': '1.7-soft-unhurried-icl', 'female': '1.7-slightly-low-icl'}
 
 # Saved profile IDs from the builds that used character-based filenames.

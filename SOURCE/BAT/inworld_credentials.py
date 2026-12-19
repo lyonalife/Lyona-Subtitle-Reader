@@ -11,7 +11,7 @@ class Blob(C.Structure):
 
 
 def key_path():
-    return Path(os.environ['LOCALAPPDATA']) / 'LyonaSubtitleReaderPublic' / 'inworld_key.dpapi'
+    return Path(os.environ['LOCALAPPDATA']) / 'LyonaSubtitleReaderBAT1226' / 'inworld_key.dpapi'
 
 
 def _dpapi(data, protect):

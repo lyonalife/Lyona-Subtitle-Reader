@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 
+from app_paths import DATA_DIR
 from qwen_candidates import REFERENCE_VARIANTS
 
 BASE = Path(__file__).resolve().parent
@@ -32,7 +33,6 @@ def qwen_model_files(folder: str = '') -> tuple[Path, Path]:
 
 def voice_profile(model: str, folder: str = '') -> dict:
     name, ref_text = REFERENCE_VARIANTS[model]
-    data_dir = Path(os.environ['LOCALAPPDATA']) / 'LyonaSubtitleReader'
     sample = BASE / 'qwen_assets' / 'voice_candidates' / f'{name}.wav'
     talker, codec = qwen_model_files(folder)
     if not sample.is_file():
@@ -47,7 +47,7 @@ def voice_profile(model: str, folder: str = '') -> dict:
             'talker_path': talker,
             'codec_path': codec,
             'local_files_only': True,
-            'voice_cache_dir': data_dir.with_name('LyonaSubtitleReaderPublic') / 'voices' / 'cache',
+            'voice_cache_dir': DATA_DIR / 'voices' / 'cache',
             'seed': 42,
             'temperature': 0.72,
             'top_k': 35,

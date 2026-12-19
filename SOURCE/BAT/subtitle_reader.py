@@ -7,6 +7,7 @@ import ctypes
 from io import BytesIO
 import json
 import logging
+import re
 from math import log10
 import subprocess
 from pathlib import Path
@@ -18,12 +19,13 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import webbrowser
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageOps, ImageTk
 import pygame
 import obsws_python
 
-from subtitle_logic import SubtitleTracker
-from character_voices import DEFAULT_CHARACTERS, character_dictionary, character_speech
+from subtitle_logic import SINGLE_INTERJECTION, SubtitleTracker
+from character_voices import (DEFAULT_CHARACTERS, _glyph_rows, _ink_spans,
+                              character_dictionary, character_speech)
 from windows_ocr import WindowsOCR
 import video_capture
 import window_placement
@@ -76,6 +78,135 @@ SCAN_PROFILES = {
     'Максимально быстрый': (0.15, 2, 'jpg', 0.25),
 }
 CUSTOM_SCAN_PROFILE = 'Настроено вручную'
+
+
+# Only high-evidence absence can veto speech. Dark, clipped and ambiguous
+# areas go through the normal caption path.
+_FACE_MASK = [0] * 136 + [255] * 120
+_DARK_INK_MASK = [255] * 92 + [0] * 164
+_DIM_INK_MASK = [0] * 98 + [255] * 158
+_DRIVER_ACCOUNT_NOTICE = re.compile(
+    r'(?:уч[её]тная запись водителя заблокирована[.!…]* )?'
+    r'из\s*[-‐‑‒–—]\s*за низкого рейтинга пассажиры больше не смогут '
+    r'пользоваться вашими услугами[.!…]*',
+    re.IGNORECASE,
+)
+
+
+def _bright_margin(gray, box):
+    counts = gray.crop(box).histogram()
+    return sum(counts[105:]) >= 0.9 * sum(counts)
+
+
+def _line_over_bright_surface(gray, row, line):
+    top, bottom, left, projection = row
+    size = bottom - top
+    right = left + len(projection)
+    padding = max(2, round(size * 0.12))
+    if (top < padding or bottom + padding > gray.height or left < padding
+            or right + padding > gray.width):
+        return False
+    if not (_bright_margin(gray, (left, top - padding, right, top))
+            and _bright_margin(gray, (left, bottom, right, bottom + padding))):
+        return False
+    tokens = line.split()
+    spans = _ink_spans(projection, gap=max(4, round(size * 0.28)))
+    if len(spans) != len(tokens) or len(_ink_spans(projection)) < 3:
+        return False
+    for (a, b), token in zip(spans, tokens):
+        n = sum(char.isalnum() for char in token)
+        if n and not size * max(0.13, n * 0.19) <= b - a <= size * (n * 0.95 + 0.5):
+            return False
+    # Look beside the letters, including between words, where a backing
+    # normally extends. The color or brightness of the letters is immaterial.
+    gaps = [(left - padding, left), (right, right + padding)]
+    gaps.extend((left + a[1], left + b[0]) for a, b in zip(spans, spans[1:]))
+    return all(_bright_margin(gray, (a, top, b, bottom)) for a, b in gaps)
+
+
+def _short_on_bright_surface(gray):
+    if gray.getextrema()[1] < 105:
+        return False
+    for ink in (gray, ImageOps.invert(gray)):
+        box = ink.point(_FACE_MASK).getbbox()
+        if not box:
+            continue
+        left, top, right, bottom = box
+        height = bottom - top
+        if not (7 <= height <= gray.height * 0.53 and right - left <= 3 * height):
+            continue
+        pad = max(2, round(height * 0.12))
+        if min(left, top, gray.width - right, gray.height - bottom) < pad:
+            continue
+        margins = ((left, top - pad, right, top), (left, bottom, right, bottom + pad),
+                   (left - pad, top, left, bottom), (right, top, right + pad, bottom))
+        if all(_bright_margin(gray, margin) for margin in margins):
+            return True
+    return False
+
+
+def _clipped_edge_notice(gray, lines):
+    # A light UI surface can be visible at a frame edge with dark lettering.
+    # Require positive evidence of its shape and no plausible text elsewhere.
+    bright = gray.point(_FACE_MASK)
+    box = bright.getbbox()
+    if not box:
+        return False
+    left, top, right, bottom = box
+    if left >= gray.width * 0.9 and right == gray.width and len(lines) == 2:
+        # A clipped dark notification has both bright rows at the extreme right.
+        rows = _ink_spans(bright.crop(box).getprojection()[1], gap=3)
+        if len(rows) == 2 and all(7 <= b - a <= gray.height * 0.4 for a, b in rows):
+            other = gray.crop((0, 0, left, gray.height)).point(_DIM_INK_MASK).getbbox()
+            if other is None or other[3] - other[1] < 7:
+                return True
+    if not (left >= gray.width * 0.85 and right == gray.width
+            and 18 <= right - left and 20 <= bottom - top <= gray.height * 0.95):
+        return False
+    if len(lines) != 1 or len(lines[0].split()) != 1 or not 2 <= len(lines[0]) <= 8:
+        return False
+    if _glyph_rows(gray.crop((0, 0, left, gray.height)).point(_DIM_INK_MASK)):
+        return False
+    middle_left = left + max(3, (right - left) // 6)
+    patch = gray.crop((middle_left, top + 3, right, bottom - 3))
+    # Inverse glyphs take a small part of a near-uniform light surface.
+    counts = patch.histogram()
+    if sum(counts[136:]) < 0.62 * sum(counts):
+        return False
+    dark = patch.point(_DARK_INK_MASK)
+    for a, b in _ink_spans(dark.getprojection()[1], gap=2):
+        if 7 <= b - a <= 0.35 * gray.height:
+            runs = _ink_spans(dark.crop((0, a, dark.width, b)).getprojection()[0])
+            if len(runs) >= 2:
+                return True
+    return False
+
+
+def _definitely_unbacked(image, source_caption, source_lines):
+    lines = tuple(line.strip() for line in source_lines if line.strip())
+    if not lines:
+        return False
+    caption = ' '.join(source_caption.split())
+    if caption != ' '.join(' '.join(lines).split()):
+        return False
+    if _DRIVER_ACCOUNT_NOTICE.fullmatch(caption):
+        return True
+    try:
+        gray = image.convert('L')
+        if SINGLE_INTERJECTION.fullmatch(caption) and _short_on_bright_surface(gray):
+            return True
+        rows = _glyph_rows(gray)
+        if rows and len(rows) == len(lines):
+            return all(_line_over_bright_surface(gray, row, line) for row, line in zip(rows, lines))
+        if _clipped_edge_notice(gray, lines):
+            return True
+        if gray.getextrema()[1] < 136:
+            return False
+        rows = _glyph_rows(ImageOps.invert(gray))
+        return len(rows) == len(lines) and all(
+            _line_over_bright_surface(gray, row, line) for row, line in zip(rows, lines))
+    except Exception:
+        return False
 
 
 class CaptureChanged(Exception):
@@ -157,46 +288,138 @@ def crop_fractional(frame: Image.Image, region: dict) -> Image.Image:
 
 
 class SubtitleSelector:
-    """Select subtitles on a frozen snapshot of the active source."""
-    def __init__(self, app: 'SubtitleApp', frame: Image.Image):
+    """Show live frames while selecting the subtitle region."""
+    def __init__(self, app: 'SubtitleApp', selection, resume: bool):
         self.app = app
-        self.frame = frame
+        self.selection = selection
+        self.resume = resume
+        self.stop_preview = threading.Event()
+        self.frames: Queue = Queue(maxsize=1)
+        self.refresh_id = None
         self.start = None
         self.rect_id = None
+        self.photo = None
         self.win = window_placement.popup(app.root, transient=True)
-        origin = 'источник из OBS' if app.capture_mode == OBS_CAPTURE else app.capture_mode.lower()
+        origin = 'источник из OBS' if selection[1] == OBS_CAPTURE else selection[1].lower()
         self.win.title(f'Выдели область субтитров — {origin}')
         self.win.configure(bg=COLORS['bg'])
-        max_w, max_h = window_placement.preview_limits(app.root, 1040, 630)
-        scale = min(max_w / frame.width, max_h / frame.height, 1.0)
-        self.width = max(1, int(frame.width * scale))
-        self.height = max(1, int(frame.height * scale))
-        self.scale = scale
-        img = frame.resize((self.width, self.height), Image.Resampling.LANCZOS)
-        self.photo = ImageTk.PhotoImage(img)
-        tk.Label(self.win, text='Мышкой обведи субтитры внизу картинки (ESC — отмена)',
-                 bg=COLORS['bg'], fg=COLORS['green'], font=('Segoe UI', 12, 'bold'),
-                 pady=10).pack(fill='x')
-        self.canvas = tk.Canvas(self.win, width=self.width, height=self.height,
-                                highlightthickness=0, cursor='crosshair')
+        self.limits = window_placement.preview_limits(app.root, 1040, 630)
+        self.hint = tk.Label(self.win, text='Получаю кадр…',
+                             bg=COLORS['bg'], fg=COLORS['green'], font=('Segoe UI', 12, 'bold'),
+                             pady=10)
+        self.hint.pack(fill='x')
+        self.canvas = tk.Canvas(self.win, width=min(640, self.limits[0]), height=min(360, self.limits[1]),
+                                highlightthickness=0, cursor='crosshair', bg=COLORS['black'])
         self.canvas.pack(padx=12, pady=(0, 12))
-        self.canvas.create_image(0, 0, image=self.photo, anchor='nw')
-        if app.region:
-            r = app.region
-            self.canvas.create_rectangle(
-                r['x'] * self.width, r['y'] * self.height,
-                (r['x'] + r['w']) * self.width, (r['y'] + r['h']) * self.height,
-                outline=COLORS['orange'], dash=(6, 4), width=2,
-            )
+        self.image_id = self.canvas.create_image(0, 0, anchor='nw')
         self.canvas.bind('<ButtonPress-1>', self.mouse_down)
         self.canvas.bind('<B1-Motion>', self.mouse_move)
         self.canvas.bind('<ButtonRelease-1>', self.mouse_up)
-        self.win.bind('<Escape>', lambda event: self.win.destroy())
+        self.win.bind('<Escape>', lambda event: self.close())
+        self.win.protocol('WM_DELETE_WINDOW', self.close)
         window_placement.show_popup(self.win, app.root)
+        if (selection[1] == windows_capture.SCREEN
+                and not window_placement.set_screen_capture_exclusion(self.win, True)):
+            app.log('Не удалось исключить окно предпросмотра из захвата экрана.')
         self.win.grab_set()
         self.win.focus_force()
+        self.worker = threading.Thread(target=self.capture_preview, daemon=True)
+
+    def open(self):
+        self.worker.start()
+        self.refresh_id = self.win.after(30, self.refresh_preview)
+
+    def publish_frame(self, frame):
+        try:
+            self.frames.get_nowait()
+        except Empty:
+            pass
+        self.frames.put_nowait(frame)
+
+    def capture_preview(self):
+        _, mode, source = self.selection
+        try:
+            if mode == video_capture.MODE:
+                if source is None:
+                    raise video_capture.CaptureError('Выбери видеоустройство в списке источников.')
+                if self.stop_preview.is_set():
+                    return
+                with video_capture.Session(source) as session:
+                    self.capture_preview_frames(session.grab)
+            else:
+                self.capture_preview_frames(lambda: self.app.capture_frame(self.selection))
+        except Exception as exc:
+            if not self.stop_preview.is_set():
+                self.publish_frame(exc)
+
+    def capture_preview_frames(self, grab):
+        size = None
+        while not self.stop_preview.is_set():
+            started = time.monotonic()
+            if self.selection[0] != self.app.capture_generation:
+                raise CaptureChanged()
+            frame = grab()
+            if self.stop_preview.is_set():
+                break
+            if size is None:
+                scale = min(self.limits[0] / frame.width, self.limits[1] / frame.height, 1.0)
+                size = max(1, int(frame.width * scale)), max(1, int(frame.height * scale))
+            self.publish_frame(frame.resize(size, Image.Resampling.BILINEAR) if frame.size != size else frame)
+            self.stop_preview.wait(max(0.0, 0.125 - (time.monotonic() - started)))
+
+    def refresh_preview(self):
+        self.refresh_id = None
+        try:
+            frame = self.frames.get_nowait()
+        except Empty:
+            frame = None
+        if isinstance(frame, Exception):
+            self.close()
+            if not isinstance(frame, CaptureChanged):
+                self.app.show_message(messagebox.showerror, 'Не удалось получить кадр',
+                                      str(frame), parent=self.app.root)
+            return
+        if frame is not None:
+            first = self.photo is None
+            self.photo = ImageTk.PhotoImage(frame)
+            self.canvas.itemconfigure(self.image_id, image=self.photo)
+            if first:
+                self.width, self.height = frame.size
+                self.canvas.configure(width=self.width, height=self.height)
+                self.hint.configure(text='Мышкой обведи субтитры на видео (Esc — отмена)')
+                if self.app.region:
+                    r = self.app.region
+                    self.canvas.create_rectangle(
+                        r['x'] * self.width, r['y'] * self.height,
+                        (r['x'] + r['w']) * self.width, (r['y'] + r['h']) * self.height,
+                        outline=COLORS['orange'], dash=(6, 4), width=2,
+                    )
+                window_placement.show_popup(self.win, self.app.root)
+        self.refresh_id = self.win.after(30, self.refresh_preview)
+
+    def close(self, *, resume=True):
+        self.resume = self.resume and resume
+        if self.stop_preview.is_set():
+            return
+        self.stop_preview.set()
+        if self.refresh_id is not None:
+            self.win.after_cancel(self.refresh_id)
+            self.refresh_id = None
+        self.win.destroy()
+        if resume:
+            self.finish_close()
+
+    def finish_close(self):
+        if self.worker.is_alive():
+            self.app.root.after(30, self.finish_close)
+            return
+        self.app.region_selector = None
+        if self.resume and self.selection == self.app.capture_selection():
+            self.app.start()
 
     def mouse_down(self, event):
+        if self.photo is None:
+            return
         self.start = (event.x, event.y)
         if self.rect_id:
             self.canvas.delete(self.rect_id)
@@ -209,6 +432,9 @@ class SubtitleSelector:
 
     def mouse_up(self, event):
         if not self.start:
+            return
+        if self.selection != self.app.capture_selection():
+            self.close()
             return
         xa, xb = sorted((max(0, min(self.width, self.start[0])),
                          max(0, min(self.width, event.x))))
@@ -224,10 +450,9 @@ class SubtitleSelector:
         }
         self.app.display_region()
         self.app.persist()
-        origin = 'источника OBS' if self.app.capture_mode == OBS_CAPTURE else 'выбранного источника'
-        self.app.log(f'Область сохранена относительно {origin}. Теперь нажми «Проверить текст».')
-        self.win.grab_release()
-        self.win.destroy()
+        origin = 'источника OBS' if self.selection[1] == OBS_CAPTURE else 'выбранного источника'
+        self.app.log(f'Область сохранена относительно {origin}.')
+        self.close()
 
 
 class SubtitleApp:
@@ -294,6 +519,7 @@ class SubtitleApp:
             saved_voice = REFERENCE_LABELS.get(saved_model, DEFAULT_VOICE) if isinstance(saved_model, str) else DEFAULT_VOICE
         self.voice_choice_var = tk.StringVar(value=saved_voice)
         self.scan_flag = threading.Event()
+        self.region_selector = None
         self.auto_character_voice = self.saved.get('auto_character_voice') is True
         self.auto_character_var = tk.BooleanVar(value=self.auto_character_voice)
         try:
@@ -334,6 +560,8 @@ class SubtitleApp:
             saved_profile = CUSTOM_SCAN_PROFILE
         self.scan_profile_var = tk.StringVar(value=saved_profile)
         self._build()
+        self.root.bind('<Map>', self._update_screen_capture_exclusion, add='+')
+        self._update_screen_capture_exclusion()
         if (mode is not None and mode not in CAPTURE_MODES) or saved_native.keys() - self.native_settings.keys():
             self.saved['capture_mode'] = self.capture_mode
             self.saved['native_capture'] = self.native_settings
@@ -802,6 +1030,14 @@ class SubtitleApp:
             else:
                 regions[self.native_target.key] = value
 
+    def _update_screen_capture_exclusion(self, event=None):
+        if event is not None and event.widget is not self.root:
+            return
+        if self.root.winfo_ismapped():
+            exclude = self.capture_mode == windows_capture.SCREEN
+            if not window_placement.set_screen_capture_exclusion(self.root, exclude) and exclude:
+                self.log('Не удалось исключить главное окно из захвата экрана.')
+
     def _show_capture_controls(self):
         if self.capture_mode == OBS_CAPTURE:
             self.native_source_row.pack_forget()
@@ -846,6 +1082,7 @@ class SubtitleApp:
                 self._close_video_session()
             self.capture_mode = mode
             self.native_target = None
+        self._update_screen_capture_exclusion()
         self._show_capture_controls()
         if mode != OBS_CAPTURE:
             self.refresh_native_sources()
@@ -962,19 +1199,14 @@ class SubtitleApp:
             return crop_fractional(frame, region) if region is not None else frame
 
     def choose_region(self):
-        if self.scan_flag.is_set():
-            self.show_message(messagebox.showinfo, 'Останови озвучку', 'Сначала нажми «Остановить».')
+        if self.region_selector is not None:
             return
-        try:
-            frame = self.capture_frame(self.capture_selection())
-            SubtitleSelector(self, frame)
-        except Exception as exc:
-            if self.capture_mode == OBS_CAPTURE:
-                self.show_message(messagebox.showerror, 'Не удалось получить кадр OBS',
-                                  f'{exc}\n\nУбедись, что выбран источник с игрой и он активен в OBS.',
-                                  parent=self.root)
-            else:
-                self.show_message(messagebox.showerror, 'Не удалось получить кадр', str(exc), parent=self.root)
+        selection = self.capture_selection()
+        resume = self.scan_flag.is_set()
+        if resume:
+            self.stop()
+        self.region_selector = SubtitleSelector(self, selection, resume)
+        self.region_selector.open()
 
     def refresh_devices(self):
         choices = playback_devices()
@@ -1313,20 +1545,23 @@ class SubtitleApp:
         except OSError as exc:
             self.show_message(messagebox.showerror, 'Словарь', str(exc), parent=self.root)
 
-    def deliver_speech(self, text, cfg, flag=None, preview=False, source_caption=None, source_lines=()):
+    def deliver_speech(self, text, cfg, flag=None, preview=False, source_caption=None, source_lines=(),
+                       source_image=None):
         with self.speech_lock:
             if flag is not None and (flag is not self.scan_flag or not flag.is_set()):
                 return
             self._deliver_speech(text, cfg, preview=preview, source_caption=source_caption,
-                                 source_lines=source_lines)
+                                 source_lines=source_lines, source_image=source_image)
 
-    def _deliver_speech(self, text, cfg, preview=False, source_caption=None, source_lines=()):
+    def _deliver_speech(self, text, cfg, preview=False, source_caption=None, source_lines=(),
+                        source_image=None):
         try:
             gain, normalize = self.qwen_levels
             tempo = self.live_inworld_tempo if self.speech_engine == INWORLD_ENGINE else self.live_qwen_tempo
             model = self.speech_model(cfg)
             text, name = character_speech(text, source_caption, source_lines,
-                                          known_names=self.character_lookup)
+                                          known_names=self.character_lookup, source_image=source_image,
+                                          qwen=self.speech_engine == QWEN_ENGINE)
             if not preview and self.auto_character_voice and name in self.character_lookup:
                 gender = self.character_lookup[name]
                 if self.speech_engine == QWEN_ENGINE:
@@ -1419,7 +1654,7 @@ class SubtitleApp:
         threading.Thread(target=work, daemon=True).start()
 
     def start(self):
-        if self.scan_flag.is_set():
+        if self.scan_flag.is_set() or self.region_selector is not None:
             return
         selection = self.capture_selection()
         use_obs = selection[1] == OBS_CAPTURE
@@ -1530,6 +1765,10 @@ class SubtitleApp:
 
         threading.Thread(target=capture_loop, daemon=True).start()
         ocr_errors = 0
+
+        def accept_caption():
+            return not _definitely_unbacked(cropped, found, windows_worker.last_lines)
+
         try:
             while flag.is_set() or not capture_done.is_set():
                 try:
@@ -1557,7 +1796,9 @@ class SubtitleApp:
                 if found != last_text:
                     self.events.put(('text', found))
                     last_text = found
-                spoken = tracker.observe(found, recognized)
+                spoken = tracker.observe(found, recognized,
+                                         allow_single_interjections=self.speech_engine == QWEN_ENGINE,
+                                         accept_caption=accept_caption)
                 confirmed = time.monotonic()
                 dispatch_ms = 0.0
                 confirm_ms = 0.0
@@ -1565,7 +1806,7 @@ class SubtitleApp:
                     self.events.put(('read', spoken))
                     confirm_ms = (confirmed - tracker.last_detection_at) * 1000
                     self.deliver_speech(spoken, cfg, flag, source_caption=found,
-                                        source_lines=windows_worker.last_lines)
+                                        source_lines=windows_worker.last_lines, source_image=cropped)
                     dispatch_ms = (time.monotonic() - confirmed) * 1000
                     self.events.put(('log',
                         f'Задержка: {capture_name} {(captured-started)*1000:.0f} мс; '
@@ -1610,6 +1851,8 @@ class SubtitleApp:
         self.log('Остановлено.')
 
     def on_close(self):
+        if self.region_selector is not None:
+            self.region_selector.close(resume=False)
         with self.speech_lock:
             self.scan_flag.clear()
             self.inworld.shutdown()

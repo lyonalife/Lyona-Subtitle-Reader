@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 
+from app_paths import VOICE_FLAGS
 from inworld_credentials import key_path
 from qwen_audio import MAX_GAIN
 from qwen_bridge import BASE, PREFIX, PYTHON, QwenBridge
@@ -106,7 +107,7 @@ class InworldBridge(QwenBridge):
         if not key_path().is_file():
             raise ValueError('Введи и сохрани API-ключ Inworld.')
         if not PYTHON.is_file():
-            raise ValueError('Не найдена аудиосреда Lyona. Распакуй ZIP целиком.')
+            raise ValueError('Не найдена аудиосреда Lyona. Распакуй все файлы ZIP в одну папку.')
         with self.lock:
             if not self._alive:
                 return
@@ -119,7 +120,7 @@ class InworldBridge(QwenBridge):
             tag = self.session
             self.device, self.model = device, model
             self.proc = subprocess.Popen(
-                [str(PYTHON), '-B', '-X', 'utf8', '-u', str(WORKER), device, model],
+                [str(PYTHON), *VOICE_FLAGS, str(WORKER), device, model],
                 cwd=str(BASE), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, encoding='utf-8', errors='replace',
                 bufsize=1, creationflags=subprocess.CREATE_NO_WINDOW,

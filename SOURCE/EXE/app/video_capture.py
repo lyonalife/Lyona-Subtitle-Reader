@@ -393,7 +393,7 @@ class Session:
     def __init__(self, device):
         try:
             self.process = subprocess.Popen(
-                [str(Path(sys.executable).with_name('python.exe')), '-B', '-u', str(Path(__file__).resolve())],
+                [sys.executable, '-B', '-u', str(Path(__file__).resolve())],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
